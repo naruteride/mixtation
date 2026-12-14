@@ -72,7 +72,7 @@ XIAO의 5 V 핀은 비워 둔다. **GPIO에 5 V를 넣지 않는다.** 각 IC의
 
 ## AS5600
 
-MCP23017과 I²C를 공유한다. 풀업이 없으면 SDA와 SCL에 각각 4.7 kΩ을 거쳐 3.3 V를 연결한다.
+MCP23017과 I²C를 공유한다. `Wire.begin(D4, D5);` 직후 `Wire.setClock(400000);`으로 400 kHz를 설정한다. 풀업이 없으면 SDA와 SCL에 각각 4.7 kΩ을 거쳐 3.3 V를 연결한다.
 
 - 주소 `0x36`, [RAW ANGLE](https://look.ams-osram.com/m/dea9085545cea895/original/AS5600_AB-POT_UG000378_1-00.pdf#page=9) `0x0C`, `0x0D`. 한 바퀴 내내 자석이 감지되는지 확인한다.
 - 4095 → 0은 +1, 0 → 4095는 −1로 처리한 뒤 시계 방향이 양수가 되도록 부호를 맞춘다.
