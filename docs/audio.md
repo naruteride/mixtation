@@ -48,10 +48,11 @@
 | 보드 | 핀 | 연결 |
 | --- | --- | --- |
 | [UNO](https://docs.arduino.cc/hardware/uno-rev3/) | D1 (TX) | 분압기를 거쳐 XIAO D7 (RX) |
-| UNO | D2–D5, D6–D9 | 키패드 위부터 1–4행, 왼쪽부터 1–4열 |
+| UNO | D9, D8, D7, D6 | 키패드 위에서부터 1~4행 |
+| UNO | D5, D4, D3, D2 | 키패드 왼쪽부터 1~4열 |
 | UNO | D10–D13 | ULN2003 IN1–IN4 순서. 모터 5핀 플러그는 드라이버에 연결 |
 | UNO | A0, A1 | [HC-SR04](https://learn.adafruit.com/ultrasonic-sonar-distance-sensors/pinouts) 형식 초음파 센서의 TRIG, ECHO |
-| UNO | D2, A2, A3 | MAX7219의 DIN, CLK, CS 순서. D2는 키패드 첫 행과 공유 |
+| UNO | D2, A2, A3 | MAX7219의 DIN, CLK, CS 순서. D2는 키패드 4열과 공유 |
 | UNO | A4, A5 | 5 V 대응 AS5600의 SDA, SCL. 주소 `0x36`, `Wire.begin()` 직후 `Wire.setClock(400000)` 설정 |
 | [XIAO](https://wiki.seeedstudio.com/xiao_esp32c5_getting_started/) | D0 | ECHO 가변저항 가운데 단자. 시계 방향 끝은 3.3 V, 반대쪽은 GND |
 | XIAO | D1, D4, D5, D6 | 적색, 녹색, 노란색, 청색 LED 순서. 각각 220 Ω을 거쳐 양극에 연결하고 음극은 GND |
@@ -68,10 +69,10 @@ UNO D1 ── 10 kΩ ──┬── XIAO D7
 
 ### 키패드와 8×8 조명
 
-MAX7219에 동봉된 파란색 매트릭스를 최저 밝기로 켠다. 재생 시작 각도를 기준으로 CD가 22.5°씩 돌 때마다 아래 줄을 한 칸씩 옮긴다.
+브레드보드에서 UNO D2, 키패드 4열, MAX7219의 DIN을 같은 줄에 꽂는다. 동봉된 파란색 매트릭스를 최저 밝기로 켠다. 재생 시작 각도를 기준으로 CD가 22.5°씩 돌 때마다 아래 줄을 한 칸씩 옮긴다.
 
 1. 키를 읽을 때 CLK는 LOW, CS는 HIGH로 둔다. 한 행씩 LOW로 내리고 다른 행과 열은 내부 풀업 입력으로 둔다. 한 번에 한 키만 누른다.
-2. 표시를 바꿀 때 D2만 키패드 출력으로 두고 나머지 행과 열은 입력으로 둔다. CS를 LOW로 내리고 [16비트를 전송한 뒤 HIGH로 올린다](https://www.analog.com/media/en/technical-documentation/data-sheets/MAX7219-MAX7221.pdf#page=6).
+2. 표시를 바꿀 때 모든 행을 입력으로 돌린 뒤 D2만 출력으로 바꾼다. CS를 LOW로 내리고 [16비트를 전송한 뒤 HIGH로 올린다](https://www.analog.com/media/en/technical-documentation/data-sheets/MAX7219-MAX7221.pdf#page=6). D2를 다시 내부 풀업 입력으로 돌린다.
 
 ## 오디오
 
