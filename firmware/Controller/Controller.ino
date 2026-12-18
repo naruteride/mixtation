@@ -1,16 +1,22 @@
 // UNO D1(TX) → 분압기 → XIAO D7(RX). 두 보드의 GND를 연결한다.
+#include <util/atomic.h>
+#include "Turntable.h"
+#include "Platter.h"
+
 constexpr uint8_t rows[] = {9, 8, 7, 6};
 constexpr uint8_t cols[] = {5, 4, 3, 2};
 constexpr uint8_t din = cols[3], clk = A2, cs = A3;
+constexpr uint8_t trig = A0, echo = A1;
+constexpr uint32_t sonarPeriodUs = 65000, echoTimeoutUs = 5000;
 constexpr int8_t NONE = -1, MULTIPLE = -2;
 constexpr int8_t PLAY = 12, ROLL = 13, UNDO = 14, CLEAR = 15;
-constexpr uint16_t beatMs = 500;
 
 int8_t first = 0, second = 3;  // 매트릭스 양쪽 위 모서리에 대응하는 키
 int8_t held = NONE, litPad = NONE;
 bool playing = true, started = false, cleared = false;
-uint32_t beatAt = 0, pressedAt = 0, litAt = 0, lastRoll = 0, lastPing = 0;
+uint32_t pressedAt = 0, litAt = 0, lastRoll = 0, lastPing = 0;
 uint8_t beat = 0;
+Platter platter;
 
 void sendCommand(char command) {
   Serial.write('@');
@@ -21,6 +27,101 @@ void heartbeat(uint32_t now) {
   Serial.write('!');
   sendCommand(playing ? 'S' : 'P');
   lastPing = now;
+}
+
+// ~ 다음에 각도 3자리, 상태 또는 속도 2자리, XOR 1자리를 16진수로 보낸다.
+void sendPlatter(int angle, uint8_t motion) {
+  constexpr char hex[] = "0123456789ABCDEF";
+  const uint32_t packet = (uint32_t(angle < 0 ? 0 : angle) << 8) | motion;
+  uint8_t check = 0;
+  Serial.write('~');
+  for (int shift = 16; shift >= 0; shift -= 4) {
+    const uint8_t nibble = (packet >> shift) & 15;
+    check ^= nibble;
+    Serial.write(hex[nibble]);
+  }
+  Serial.write(hex[check]);
+}
+
+void scanPlatter() {
+  static bool moving = false;
+  static uint32_t sampledAt = micros();
+  static uint16_t position = 0, partialUs = 0;
+  const uint32_t now = micros();
+  const bool run = playing && started;
+  if (!started) position = partialUs = 0;
+  if (run != moving) {
+    moving = run;
+    Turntable::setRunning(run);
+    platter.reset();
+    if (!run && started) partialUs = (now - sampledAt) % Platter::periodUs;
+    sampledAt = run ? now - partialUs : now;
+    if (run) return;
+  } else {
+    const uint32_t interval = run ? Platter::periodUs : 250000UL;
+    if (now - sampledAt < interval) return;
+    if (now - sampledAt >= 2 * interval) {
+      sampledAt = now;
+      platter.reset();
+    } else {
+      sampledAt += interval;
+    }
+  }
+  const int angle = Turntable::readAngle();
+  const uint8_t motion = platter.measure(angle, run);
+  sendPlatter(angle, motion);
+  if (run) {
+    const int delta = motion <= Platter::checking ? Platter::normal : motion - Platter::center;
+    position = (position + delta) & 4095;
+    beat = (position >> 8) & 3;
+  }
+}
+
+// UNO A1(PCINT9)의 두 에지를 잡아 키패드 스캔 중에도 ECHO 폭을 잰다.
+enum EchoState : uint8_t { ECHO_IDLE, WAIT_RISE, WAIT_FALL, ECHO_READY };
+volatile EchoState echoState = ECHO_IDLE;
+volatile uint32_t triggerAt = 0;
+volatile uint16_t echoUs = 0;
+
+ISR(PCINT1_vect) {
+  static uint32_t riseAt;
+  const uint32_t now = micros();
+  if (PINC & _BV(PC1)) {
+    if (echoState != WAIT_RISE) return;
+    riseAt = now;
+    echoState = WAIT_FALL;
+  } else if (echoState == WAIT_FALL) {
+    echoUs = now - triggerAt <= echoTimeoutUs ? now - riseAt : 0;
+    echoState = ECHO_READY;
+  }
+}
+
+void scanDistance() {
+  const uint32_t now = micros();
+  if (echoState == ECHO_IDLE) {
+    if (now - triggerAt < sonarPeriodUs) return;
+    ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+      triggerAt = now;
+      PORTC |= _BV(PC0);  // A0 TRIG
+      delayMicroseconds(12);  // 인라인 최적화 후에도 10 µs 이상 유지한다.
+      PORTC &= ~_BV(PC0);
+      echoUs = 0;
+      echoState = (PINC & _BV(PC1)) ? ECHO_READY : WAIT_RISE;
+    }
+    return;
+  }
+  if (echoState != ECHO_READY && now - triggerAt < echoTimeoutUs) return;
+  uint16_t width;
+  ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+    width = echoUs;
+    echoState = ECHO_IDLE;
+  }
+  // 왕복 58 µs를 1 cm로 환산한다. 무응답과 범위 밖은 #00이다.
+  uint8_t cm = (width + 29) / 58;
+  if (cm < 2 || cm > 50) cm = 0;
+  Serial.write('#');
+  Serial.write('0' + cm / 10);
+  Serial.write('0' + cm % 10);
 }
 
 // D2는 키패드 4열과 DIN이 공유한다. 모든 행이 입력일 때만 전송한다.
@@ -94,10 +195,7 @@ void onPress(int8_t key, uint32_t now) {
     sendCommand('A' + key);
     litPad = key;
     litAt = now;
-    if (playing && !started) {
-      started = true;
-      beatAt = now;
-    }
+    if (playing) started = true;
   } else if (key == PLAY) {
     playing = !playing;
     sendCommand(playing ? 'S' : 'P');
@@ -143,12 +241,13 @@ void scanKeys(uint32_t now) {
 }
 
 void setup() {
-  for (uint8_t pin = 10; pin <= 13; ++pin) {
-    digitalWrite(pin, LOW);
-    pinMode(pin, OUTPUT);
-  }
+  Turntable::begin();
   Serial.begin(9600);
   heartbeat(millis());
+  pinMode(trig, OUTPUT);
+  pinMode(echo, INPUT_PULLUP);  // 센서를 뽑아도 ECHO가 떠 있지 않게 한다.
+  PCMSK1 |= _BV(PCINT9);
+  PCICR |= _BV(PCIE1);
   for (uint8_t pin : rows) pinMode(pin, INPUT_PULLUP);
   for (uint8_t pin : cols) pinMode(pin, INPUT_PULLUP);
   digitalWrite(clk, LOW);
@@ -170,16 +269,11 @@ void setup() {
 }
 
 void loop() {
-  static uint32_t previous = 0;
   const uint32_t now = millis();
-  if (!playing) beatAt += now - previous;
-  previous = now;
-  if (playing && started && now - beatAt >= beatMs) {
-    beatAt += beatMs;
-    beat = (beat + 1) % 4;
-  }
   scanKeys(now);
   if (now - lastPing >= 1000) heartbeat(now);
+  scanDistance();
+  scanPlatter();
   if (litPad != held && now - litAt >= 80) litPad = NONE;
   refreshDisplay();
 }
